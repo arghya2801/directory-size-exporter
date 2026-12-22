@@ -38,8 +38,15 @@ type dirTotals struct {
 
 // targetScan accumulates one target's in-flight scan.
 type targetScan struct {
-	path      string
+	path string
+	// startedAt is when the target was queued, then when a worker picked it up.
 	startedAt time.Time
+
+	// claimed is won by either the worker starting this target or the supervisor giving up on it
+	// while queued. started is closed once startedAt, ctx and cancel are set by the worker.
+	claimed atomic.Bool
+	started chan struct{}
+	cancel  context.CancelFunc
 
 	// rootDev anchors the one-filesystem check. A directory whose device differs from this one is
 	// a separate mount and is not part of the target being measured.
@@ -85,6 +92,22 @@ type targetScan struct {
 	rootVanished atomic.Bool
 }
 
+// begin starts the target's clock when a worker picks up its root, so time spent queued behind other
+// targets does not count against the scan timeout. It returns false if the target was given up on.
+func (t *targetScan) begin(parent context.Context, timeout time.Duration) bool {
+	if !t.claimed.CompareAndSwap(false, true) {
+		return false
+	}
+	t.startedAt = time.Now()
+	if timeout > 0 {
+		t.ctx, t.cancel = context.WithTimeout(parent, timeout)
+	} else {
+		t.ctx, t.cancel = context.WithCancel(parent)
+	}
+	close(t.started)
+	return true
+}
+
 // stopping reports whether this target should stop being walked.
 func (t *targetScan) stopping() bool {
 	return t.abandoned.Load() || (t.ctx != nil && t.ctx.Err() != nil)
@@ -96,6 +119,7 @@ func newTargetScan(path string, startedAt time.Time, maxTracked int) *targetScan
 		startedAt:  startedAt,
 		maxTracked: maxTracked,
 		done:       make(chan struct{}),
+		started:    make(chan struct{}),
 	}
 }
 

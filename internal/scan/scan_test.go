@@ -700,6 +700,65 @@ func TestEngine_HungRootDoesNotBlockOtherTargets(t *testing.T) {
 	}
 }
 
+// TestEngine_QueuedTimeDoesNotCountAgainstTheTimeout runs more work than one scan timeout covers,
+// though each target alone fits well inside it.
+func TestEngine_QueuedTimeDoesNotCountAgainstTheTimeout(t *testing.T) {
+	fake := fsstat.NewFake(0)
+	var targets []string
+	for i := 0; i < 8; i++ {
+		target := fmt.Sprintf("/logs%d", i)
+		fake.AddFile(target+"/trades.log", 10)
+		targets = append(targets, target)
+	}
+	fake.BeforeRead(func(string) error {
+		time.Sleep(50 * time.Millisecond)
+		return nil
+	})
+
+	sink, _ := runScan(t, fake, Config{
+		Concurrency: 1, ScanTimeout: 400 * time.Millisecond, HardTimeout: 500 * time.Millisecond,
+		WorkerDrainTimeout: 50 * time.Millisecond,
+	}, targets...)
+	for _, target := range targets {
+		if got := sink.get(t, target); got.Outcome != state.OutcomeComplete {
+			t.Errorf("%s outcome = %s, want complete", target, got.Outcome)
+		}
+	}
+}
+
+// TestEngine_QueuedTargetsGiveUpWhenEveryWorkerIsStuck guards the other side: a queued target must
+// not wait forever for a worker that will never return.
+func TestEngine_QueuedTargetsGiveUpWhenEveryWorkerIsStuck(t *testing.T) {
+	fake := fsstat.NewFake(0).AddFile("/a/trades.log", 10).AddFile("/b/trades.log", 10)
+	blocked := make(chan struct{})
+	defer close(blocked)
+	fake.BeforeRead(func(string) error {
+		<-blocked
+		return nil
+	})
+	engine := NewEngine(fake, Config{
+		Concurrency: 1, ScanTimeout: 20 * time.Millisecond,
+		HardTimeout: 60 * time.Millisecond, WorkerDrainTimeout: 50 * time.Millisecond,
+	}, nil)
+	sink := newSink()
+
+	finished := make(chan struct{})
+	go func() {
+		engine.ScanAll(context.Background(), []string{"/a", "/b"}, sink)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ScanAll never returned; a queued target waited for a stuck worker")
+	}
+	for _, target := range []string{"/a", "/b"} {
+		if got := sink.get(t, target); got.Outcome != state.OutcomeTimeout {
+			t.Errorf("%s outcome = %s, want timeout", target, got.Outcome)
+		}
+	}
+}
+
 func TestEngine_RateLimiterIsSharedAcrossTargets(t *testing.T) {
 	fake := fsstat.NewFake(0)
 	for i := 0; i < 4; i++ {
