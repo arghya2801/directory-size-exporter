@@ -298,6 +298,28 @@ func TestResolver_ZeroGraceDropsImmediately(t *testing.T) {
 	}
 }
 
+func TestResolver_BracketsMatchAnExactNameFirst(t *testing.T) {
+	base := t.TempDir()
+	paths := mkdirs(t, base, "app1", "app[1]", "venue1", "venue2")
+
+	for _, tc := range []struct {
+		pattern string
+		want    []string
+	}{
+		{"app[1]", paths[1:2]},
+		{"venue[12]", paths[2:4]},
+	} {
+		resolver := New([]string{filepath.Join(base, tc.pattern)}, Options{Now: newClock().Now})
+		got, err := resolver.Resolve()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(got.Paths(), "|") != strings.Join(tc.want, "|") {
+			t.Errorf("%s resolved to %q, want %q", tc.pattern, got.Paths(), tc.want)
+		}
+	}
+}
+
 func TestResolver_RequiresAtLeastOnePattern(t *testing.T) {
 	if _, err := New(nil, Options{Now: newClock().Now}).Resolve(); err == nil {
 		t.Fatal("resolution succeeded with no patterns configured")
