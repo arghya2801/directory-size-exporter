@@ -41,6 +41,9 @@ directory-size-exporter \
 Glob patterns are expanded and re-expanded every `--targets.refresh-interval`, so directories
 created after startup are picked up without a restart.
 
+The default port, `9115`, is also the default for `blackbox_exporter`. If both run on one host, set
+`--web.listen-address` to another port.
+
 Configuration can come from flags, environment variables (`DIR_EXPORTER_SCAN_INTERVAL` and so on),
 or a YAML file, with precedence **flag > environment > YAML > default**. Every setting is available
 through all three, and the startup log prints each value with the source it came from.
