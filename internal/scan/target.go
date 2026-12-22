@@ -80,6 +80,9 @@ type targetScan struct {
 	// abandoned marks a target given up on after the hard timeout, so workers discard its
 	// remaining queue without performing any I/O.
 	abandoned atomic.Bool
+
+	// rootVanished marks a root that existed when the cycle started but was gone once opened.
+	rootVanished atomic.Bool
 }
 
 // stopping reports whether this target should stop being walked.

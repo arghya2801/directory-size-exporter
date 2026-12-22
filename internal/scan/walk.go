@@ -34,11 +34,16 @@ func (e *Engine) processDir(ctx context.Context, ref *dirRef, st *fsstat.FileSta
 	dir, err := e.fs.OpenDir(ref.path)
 	if err != nil {
 		// A directory that vanished between being listed and being opened is log rotation, not a
-		// fault. Anything else is a genuine error against this target.
-		if isVanished(err) {
-			totals.vanished++
-		} else {
+		// fault, unless it is the root: that leaves nothing measured, and must not complete as zero.
+		// Anything else is a genuine error against this target.
+		switch {
+		case !isVanished(err):
 			totals.errors.add(err)
+		case ref.depth == 0:
+			target.rootVanished.Store(true)
+			totals.errors.add(err)
+		default:
+			totals.vanished++
 		}
 		target.flush(totals)
 		return nil

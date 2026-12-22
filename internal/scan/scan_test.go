@@ -251,6 +251,36 @@ func TestWalk_VanishedEntriesAreNotErrors(t *testing.T) {
 	}
 }
 
+// TestWalk_RootVanishingBeforeOpenIsMissing covers a target deleted while it waits in the queue.
+// Treating it like a rotated subdirectory would publish zero bytes as a completed scan.
+func TestWalk_RootVanishingBeforeOpenIsMissing(t *testing.T) {
+	fake := fsstat.NewFake(0).
+		AddFile("/logs/trades.log", 10).
+		SetOpenError("/logs", fs.ErrNotExist)
+
+	sink, _ := runScan(t, fake, Config{}, "/logs")
+	got := sink.get(t, "/logs")
+	if got.Outcome != state.OutcomeMissing {
+		t.Fatalf("outcome = %s, want missing", got.Outcome)
+	}
+	if got.Errors[ClassNotFound] != 1 {
+		t.Errorf("errors = %v, want one not_found", got.Errors)
+	}
+}
+
+func TestWalk_VanishedSubdirectoryIsNotAnError(t *testing.T) {
+	fake := fsstat.NewFake(0).
+		AddFile("/logs/trades.log", 10).
+		AddFile("/logs/rotated/old.log", 500).
+		SetOpenError("/logs/rotated", fs.ErrNotExist)
+
+	sink, _ := runScan(t, fake, Config{}, "/logs")
+	got := sink.get(t, "/logs")
+	if got.Outcome != state.OutcomeComplete || got.VanishedFiles != 1 {
+		t.Fatalf("outcome = %s, vanished = %d, want complete with 1 vanished", got.Outcome, got.VanishedFiles)
+	}
+}
+
 // TestWalk_CancellationStopsWithinOneBatch is the regression guard for checking cancellation per
 // entry. The check moved to once per batch because context.Err takes a mutex, which at ten million
 // entries is both a cost and a point of contention shared by every worker.
