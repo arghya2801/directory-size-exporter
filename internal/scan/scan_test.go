@@ -281,6 +281,33 @@ func TestWalk_VanishedSubdirectoryIsNotAnError(t *testing.T) {
 	}
 }
 
+// TestWalk_DirectoryVanishingWhileReadIsNotAnError covers a directory removed after it was opened,
+// which fails the read rather than the open.
+func TestWalk_DirectoryVanishingWhileReadIsNotAnError(t *testing.T) {
+	for _, tc := range []struct {
+		vanished string
+		want     state.Outcome
+	}{
+		{"/logs/rotated", state.OutcomeComplete},
+		{"/logs", state.OutcomeMissing},
+	} {
+		fake := fsstat.NewFake(0).
+			AddFile("/logs/trades.log", 10).
+			AddFile("/logs/rotated/old.log", 500).
+			BeforeRead(func(path string) error {
+				if path == tc.vanished {
+					return fs.ErrNotExist
+				}
+				return nil
+			})
+
+		sink, _ := runScan(t, fake, Config{}, "/logs")
+		if got := sink.get(t, "/logs"); got.Outcome != tc.want {
+			t.Errorf("%s vanished: outcome = %s, want %s", tc.vanished, got.Outcome, tc.want)
+		}
+	}
+}
+
 // TestWalk_CancellationStopsWithinOneBatch is the regression guard for checking cancellation per
 // entry. The check moved to once per batch because context.Err takes a mutex, which at ten million
 // entries is both a cost and a point of contention shared by every worker.
