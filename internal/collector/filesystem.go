@@ -23,6 +23,8 @@ type FilesystemCache struct {
 	mu       sync.RWMutex
 	byTarget map[string]fsEntry
 	timeouts map[string]uint64
+	// inFlight holds targets whose query has not returned, so a hung one is not queried again.
+	inFlight map[string]struct{}
 }
 
 type fsEntry struct {
@@ -41,6 +43,7 @@ func NewFilesystemCache(fs fsstat.FS, timeout time.Duration, logger *slog.Logger
 	return &FilesystemCache{
 		fs: fs, timeout: timeout, logger: logger,
 		byTarget: map[string]fsEntry{}, timeouts: map[string]uint64{},
+		inFlight: map[string]struct{}{},
 	}
 }
 
@@ -81,8 +84,21 @@ var errStatfsTimeout = context.DeadlineExceeded
 //
 // The goroutine is deliberately abandoned rather than waited on. A statfs against a dead NFS
 // server sits in uninterruptible sleep and will never return, so joining it would wedge the scan
-// cycle permanently. The leak is bounded by the number of hung mounts.
+// cycle permanently. A target whose query is still stuck counts as another timeout without starting a
+// second one, so the leak is at most one goroutine per target.
 func (c *FilesystemCache) statfsWithTimeout(ctx context.Context, target string) (fsstat.FSInfo, error) {
+	c.mu.Lock()
+	_, stuck := c.inFlight[target]
+	if stuck {
+		c.timeouts[target]++
+	} else {
+		c.inFlight[target] = struct{}{}
+	}
+	c.mu.Unlock()
+	if stuck {
+		return fsstat.FSInfo{}, errStatfsTimeout
+	}
+
 	type result struct {
 		info fsstat.FSInfo
 		err  error
@@ -90,6 +106,9 @@ func (c *FilesystemCache) statfsWithTimeout(ctx context.Context, target string) 
 	done := make(chan result, 1) // buffered so the abandoned goroutine can always exit
 	go func() {
 		info, err := c.fs.StatFS(target)
+		c.mu.Lock()
+		delete(c.inFlight, target)
+		c.mu.Unlock()
 		done <- result{info: info, err: err}
 	}()
 

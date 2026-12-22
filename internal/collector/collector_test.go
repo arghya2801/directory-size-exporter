@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -353,6 +354,42 @@ func (b *blockingFS) StatFS(string) (fsstat.FSInfo, error) {
 // TestFilesystemCache_ForgetsTargetsThatAreGone matters on a host with dated glob targets, where
 // directories are created and retired continuously: a timeout count kept for every target that
 // ever existed would grow for the life of the process.
+// countingBlockedFS blocks every StatFS until released.
+type countingBlockedFS struct {
+	*fsstat.FakeFS
+	release chan struct{}
+	calls   atomic.Int64
+}
+
+func (c *countingBlockedFS) StatFS(string) (fsstat.FSInfo, error) {
+	c.calls.Add(1)
+	<-c.release
+	return fsstat.FSInfo{}, nil
+}
+
+func TestFilesystemCache_HungTargetIsNotQueriedAgain(t *testing.T) {
+	blocked := &countingBlockedFS{FakeFS: fsstat.NewFake(0), release: make(chan struct{})}
+	cache := NewFilesystemCache(blocked, 10*time.Millisecond, nil)
+
+	for cycle := 0; cycle < 5; cycle++ {
+		cache.Refresh(context.Background(), []string{"/dead"})
+	}
+	if got := blocked.calls.Load(); got != 1 {
+		t.Errorf("queries started = %d, want 1; each extra one leaks a thread", got)
+	}
+	if got := cache.timeouts["/dead"]; got != 5 {
+		t.Errorf("timeouts = %d, want 5; the counter must keep rising while the mount is hung", got)
+	}
+
+	close(blocked.release)
+	for deadline := time.Now().Add(5 * time.Second); blocked.calls.Load() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the target was never queried again after the mount recovered")
+		}
+		cache.Refresh(context.Background(), []string{"/dead"})
+	}
+}
+
 func TestFilesystemCache_ForgetsTargetsThatAreGone(t *testing.T) {
 	fake := fsstat.NewFake(fsstat.CapFSBytes)
 	for _, path := range []string{"/logs/day-01", "/logs/day-02"} {
