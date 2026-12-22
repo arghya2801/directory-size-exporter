@@ -91,7 +91,7 @@ func NewRegistry() *Registry {
 	add(&field{name: "scan.hard-timeout", kind: kindDuration, ptr: &cfg.ScanHardTimeout, def: "0",
 		help: "Point at which a target is abandoned without waiting for workers presumed stuck on a hung mount. 0 means derive it: twice scan.timeout, or a 24h backstop when scan.timeout is disabled. It cannot be switched off, because an unbounded wait stalls all future scans."})
 	add(&field{name: "scan.worker-drain-timeout", kind: kindDuration, ptr: &cfg.ScanWorkerDrainTimeout, def: "5s",
-		help: "How long to wait for scan workers to exit before declaring them leaked."})
+		help: "How long to wait for scan workers to exit before declaring them leaked, and for a target root to respond before reporting it as timed out."})
 	add(&field{name: "scan.statfs-timeout", kind: kindDuration, ptr: &cfg.ScanStatfsTimeout, def: "5s",
 		help: "Maximum duration of a filesystem capacity query before the mount is treated as hung."})
 

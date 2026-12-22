@@ -606,6 +606,70 @@ func TestEngine_HardTimeoutAbandonsStuckWorker(t *testing.T) {
 	}
 }
 
+// hungRootFS blocks Lstat on one path, which is where a cycle first touches a dead mount.
+type hungRootFS struct {
+	*fsstat.FakeFS
+	path    string
+	release chan struct{}
+	calls   atomic.Int64
+}
+
+func (h *hungRootFS) Lstat(path string, st *fsstat.FileStat) error {
+	if path == h.path {
+		h.calls.Add(1)
+		<-h.release
+	}
+	return h.FakeFS.Lstat(path, st)
+}
+
+func TestEngine_HungRootDoesNotBlockOtherTargets(t *testing.T) {
+	fake := fsstat.NewFake(0).AddFile("/dead/a.log", 5).AddFile("/ok/b.log", 10)
+	hung := &hungRootFS{FakeFS: fake, path: "/dead", release: make(chan struct{})}
+	engine := NewEngine(hung, Config{WorkerDrainTimeout: 50 * time.Millisecond}, nil)
+
+	scan := func() *recordingSink {
+		t.Helper()
+		sink := newSink()
+		finished := make(chan struct{})
+		go func() {
+			engine.ScanAll(context.Background(), []string{"/dead", "/ok"}, sink)
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Fatal("ScanAll never returned; one hung root blocked every target")
+		}
+		return sink
+	}
+
+	for cycle := 0; cycle < 2; cycle++ {
+		sink := scan()
+		if got := sink.get(t, "/dead"); got.Outcome != state.OutcomeTimeout {
+			t.Errorf("hung target outcome = %s, want timeout", got.Outcome)
+		}
+		if got := sink.get(t, "/ok"); got.Outcome != state.OutcomeComplete || got.SizeBytes != 10 {
+			t.Errorf("healthy target = %s with %d bytes, want complete with 10", got.Outcome, got.SizeBytes)
+		}
+	}
+	if got := hung.calls.Load(); got != 1 {
+		t.Errorf("root checks started = %d, want 1; each extra one leaks a thread", got)
+	}
+
+	close(hung.release)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, stuck := engine.rootChecks.Load("/dead"); !stuck {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("root check was never released")
+		}
+	}
+	if got := scan().get(t, "/dead"); got.Outcome != state.OutcomeComplete {
+		t.Errorf("outcome after the mount recovered = %s, want complete", got.Outcome)
+	}
+}
+
 func TestEngine_RateLimiterIsSharedAcrossTargets(t *testing.T) {
 	fake := fsstat.NewFake(0)
 	for i := 0; i < 4; i++ {
