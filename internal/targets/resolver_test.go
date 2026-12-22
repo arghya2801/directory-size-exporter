@@ -160,6 +160,23 @@ func TestResolver_RejectsNonDirectories(t *testing.T) {
 	}
 }
 
+func TestResolver_KeepsSpacesInNames(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Windows does not preserve trailing spaces in names")
+	}
+	base := t.TempDir()
+	want := mkdirs(t, base, "logs", "logs ")[1]
+
+	resolver := New([]string{filepath.Join(base, "logs ")}, Options{Now: newClock().Now})
+	got, err := resolver.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Targets) != 1 || got.Targets[0].Path != want {
+		t.Fatalf("targets = %q, want [%q]", got.Paths(), want)
+	}
+}
+
 func TestResolver_DetectsOverlappingTargets(t *testing.T) {
 	base := t.TempDir()
 	paths := mkdirs(t, base, "logs", "logs/venue-a", "logger")
