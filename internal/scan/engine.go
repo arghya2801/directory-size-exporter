@@ -121,6 +121,9 @@ type Engine struct {
 	limiter *rate.Limiter
 
 	scanMu sync.Mutex
+	// rootChecks holds targets whose root check has not returned. On a hung mount it never will, so
+	// this is what stops every cycle from leaking another thread on the same target.
+	rootChecks sync.Map
 
 	scansSkipped  atomic.Uint64
 	rateWaitNanos atomic.Int64
@@ -194,7 +197,7 @@ func (e *Engine) ScanAll(ctx context.Context, targets []string, sink Sink) bool 
 		target := newTargetScan(path, time.Now(), e.cfg.MaxTrackedInodes)
 		sink.MarkScanStarted(path)
 
-		outcome, ready := e.prepareRoot(target)
+		outcome, ready := e.checkRoot(ctx, target)
 		if !ready {
 			// The root could not be used, so there is nothing to queue. Reporting immediately
 			// keeps the failure fast rather than waiting out a timeout.
@@ -256,6 +259,35 @@ func (e *Engine) drainWorkers(workers *sync.WaitGroup) {
 	// still running is genuinely leaked. This is deliberately read in both branches: a clean drain
 	// still leaves behind any workers leaked by earlier cycles, and those remain leaked.
 	e.abandonedWorkers.Store(e.liveWorkers.Load())
+}
+
+// checkRoot runs prepareRoot with a bound, because it runs in the cycle's own goroutine: a root on a
+// hung mount would otherwise block every other target before any timeout had started.
+func (e *Engine) checkRoot(ctx context.Context, target *targetScan) (state.Outcome, bool) {
+	if _, stuck := e.rootChecks.LoadOrStore(target.path, struct{}{}); stuck {
+		return state.OutcomeTimeout, false
+	}
+	var outcome state.Outcome
+	var ready bool
+	done := make(chan struct{})
+	go func() {
+		outcome, ready = e.prepareRoot(target)
+		e.rootChecks.Delete(target.path)
+		close(done)
+	}()
+
+	timer := time.NewTimer(e.cfg.WorkerDrainTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return outcome, ready
+	case <-timer.C:
+		e.logger.Error("Target root did not respond; the mount appears hung",
+			"target", target.path, "timeout", e.cfg.WorkerDrainTimeout)
+		return state.OutcomeTimeout, false
+	case <-ctx.Done():
+		return state.OutcomeCancelled, false
+	}
 }
 
 // prepareRoot validates the target root and captures its device for the one-filesystem check.

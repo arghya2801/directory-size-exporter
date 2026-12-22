@@ -132,6 +132,9 @@ running, abandoning the stuck worker rather than waiting for it. Watch
 `dir_exporter_abandoned_scan_workers`: sustained values at or above `--scan.concurrency` mean the
 worker pool is effectively dead and the exporter needs restarting once the mount is fixed.
 
+A target whose root does not respond within `--scan.worker-drain-timeout` is reported as `timeout`
+and the other targets are still scanned. It is retried once the stuck call returns.
+
 ## Metrics
 
 Labels are spelled out in full below. Three appear repeatedly:
