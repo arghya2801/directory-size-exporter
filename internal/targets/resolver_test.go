@@ -3,6 +3,7 @@ package targets
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,28 @@ func TestResolver_ResolvesSymlinkedTargets(t *testing.T) {
 	}
 	if got.Targets[0].Path != real {
 		t.Errorf("target = %s, want the resolved path %s", got.Targets[0].Path, real)
+	}
+}
+
+// TestResolver_SkipsNonUTF8Targets matters because Prometheus rejects such a label value, so one
+// badly named directory would fail every scrape for every target.
+func TestResolver_SkipsNonUTF8Targets(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux is certain to preserve non-UTF-8 names")
+	}
+	base := t.TempDir()
+	want := mkdirs(t, base, "venue-a", "venue-\xff")[0]
+
+	resolver := New([]string{filepath.Join(base, "venue-*")}, Options{Now: newClock().Now})
+	got, err := resolver.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Targets) != 1 || got.Targets[0].Path != want {
+		t.Fatalf("targets = %q, want [%q]", got.Paths(), want)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "not valid UTF-8") {
+		t.Errorf("warnings = %q, want one about the invalid name", got.Warnings)
 	}
 }
 
