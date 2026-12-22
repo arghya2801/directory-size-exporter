@@ -339,6 +339,21 @@ func TestServer_SlowReloadFailureIsLogged(t *testing.T) {
 	t.Fatalf("a reload that failed after the response deadline was never logged; messages: %v", logs.messages())
 }
 
+func TestServer_ReloadAlreadyRunningIsNotReportedAsDone(t *testing.T) {
+	test, _ := newTestServer(t, Options{
+		EnableLifecycle: true,
+		Reload:          func() error { return ErrReloadInProgress },
+	})
+	response, err := http.Post(test.URL+"/-/reload", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		t.Errorf("status = %d, want 202", response.StatusCode)
+	}
+}
+
 func TestServer_FastReloadFailureIsReportedAndLogged(t *testing.T) {
 	logs := &logCapture{}
 	test, _ := newTestServer(t, Options{

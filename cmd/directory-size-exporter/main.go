@@ -117,13 +117,14 @@ func newApp(cfg *config.Resolved, logger *slog.Logger) (*application, error) {
 	resolver := targets.New(cfg.TargetPatterns, targets.Options{
 		Max:            cfg.TargetsMax,
 		RetainVanished: cfg.TargetsRetainVanished,
+		Timeout:        cfg.ScanWorkerDrainTimeout,
 	})
 	initial, err := resolver.Resolve()
 	if err != nil {
 		return nil, err
 	}
 	logResolution(logger, initial)
-	if len(initial.Targets) == 0 {
+	if len(initial.Targets) == 0 && !initial.TimedOut {
 		return nil, fmt.Errorf("no target directories matched %v", cfg.TargetPatterns)
 	}
 
@@ -300,7 +301,7 @@ func (a *application) refreshLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := a.reload(); err != nil {
+			if err := a.reload(); err != nil && !errors.Is(err, server.ErrReloadInProgress) {
 				a.logger.Error("Target refresh failed; keeping the previous target set", "err", err)
 			}
 		}
@@ -320,7 +321,7 @@ func (a *application) reload() error {
 	// to disturb.
 	if !a.reloadMu.TryLock() {
 		a.logger.Debug("Reload already in progress; the running one will observe the same state")
-		return nil
+		return server.ErrReloadInProgress
 	}
 	defer a.reloadMu.Unlock()
 
@@ -345,7 +346,7 @@ func (a *application) watchReloadSignals(ctx context.Context) {
 			return
 		case <-signals:
 			a.logger.Info("Reload signal received")
-			if err := a.reload(); err != nil {
+			if err := a.reload(); err != nil && !errors.Is(err, server.ErrReloadInProgress) {
 				a.logger.Error("Reload failed; keeping the previous configuration", "err", err)
 			}
 		}

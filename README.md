@@ -138,6 +138,10 @@ worker pool is effectively dead and the exporter needs restarting once the mount
 A target whose root does not respond within `--scan.worker-drain-timeout` is reported as `timeout`
 and the other targets are still scanned. It is retried once the stuck call returns.
 
+The same limit applies when targets are resolved, at startup and on every refresh. A target that does
+not respond is kept, not treated as deleted. A glob pattern that does not respond keeps the
+directories it matched before, or is skipped at startup, and is checked again on the next refresh.
+
 ## Metrics
 
 Labels are spelled out in full below. Three appear repeatedly:
