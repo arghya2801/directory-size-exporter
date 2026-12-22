@@ -33,18 +33,7 @@ func (e *Engine) processDir(ctx context.Context, ref *dirRef, st *fsstat.FileSta
 
 	dir, err := e.fs.OpenDir(ref.path)
 	if err != nil {
-		// A directory that vanished between being listed and being opened is log rotation, not a
-		// fault, unless it is the root: that leaves nothing measured, and must not complete as zero.
-		// Anything else is a genuine error against this target.
-		switch {
-		case !isVanished(err):
-			totals.errors.add(err)
-		case ref.depth == 0:
-			target.rootVanished.Store(true)
-			totals.errors.add(err)
-		default:
-			totals.vanished++
-		}
+		recordDirError(ref, err, totals)
 		target.flush(totals)
 		return nil
 	}
@@ -57,7 +46,7 @@ func (e *Engine) processDir(ctx context.Context, ref *dirRef, st *fsstat.FileSta
 		}
 		entries, err := dir.ReadSome(e.cfg.BatchSize)
 		if err != nil && !errors.Is(err, io.EOF) {
-			totals.errors.add(err)
+			recordDirError(ref, err, totals)
 			break
 		}
 		if len(entries) == 0 {
@@ -87,6 +76,23 @@ func (e *Engine) processDir(ctx context.Context, ref *dirRef, st *fsstat.FileSta
 	totals.dirs += int64(len(children))
 	target.flush(totals)
 	return children
+}
+
+// recordDirError accounts for a directory that could not be opened or read.
+//
+// A directory that vanished after being listed is log rotation, not a fault, unless it is the root:
+// that leaves nothing measured, and must not complete as zero. Anything else is a genuine error
+// against this target.
+func recordDirError(ref *dirRef, err error, totals *dirTotals) {
+	switch {
+	case !isVanished(err):
+		totals.errors.add(err)
+	case ref.depth == 0:
+		ref.target.rootVanished.Store(true)
+		totals.errors.add(err)
+	default:
+		totals.vanished++
+	}
 }
 
 // processEntry handles a single directory entry, returning a child directory to queue if the entry
