@@ -206,24 +206,13 @@ func (e *Engine) ScanAll(ctx context.Context, targets []string, sink Sink) bool 
 			continue
 		}
 
-		// The deadline is established here, before any work is queued, and stored on the target so
-		// workers read it directly. Deriving it inside the supervisor instead would make
-		// cancellation depend on that goroutine being scheduled to flip a flag, which on a busy or
-		// single-core host it may not be for a long time.
-		scanCtx, cancel := ctx, context.CancelFunc(func() {})
-		if e.cfg.ScanTimeout > 0 {
-			scanCtx, cancel = context.WithTimeout(ctx, e.cfg.ScanTimeout)
-		}
-		target.ctx = scanCtx
-
 		target.addPending(1)
 		work.push([]*dirRef{{path: path, target: target}}, nil)
 
 		supervisors.Add(1)
 		go func() {
 			defer supervisors.Done()
-			defer cancel()
-			e.supervise(ctx, scanCtx, target, sink)
+			e.supervise(ctx, target, work, sink)
 		}()
 	}
 	supervisors.Wait()
@@ -318,9 +307,21 @@ func (e *Engine) prepareRoot(target *targetScan) (state.Outcome, bool) {
 
 // supervise waits for one target's walk to finish, enforcing both timeouts, and reports the result.
 //
-// scanCtx is created by the caller before any work is queued, so workers observe cancellation
+// The deadline is set by the worker that starts the target, so workers observe cancellation
 // themselves rather than waiting for this goroutine to be scheduled.
-func (e *Engine) supervise(ctx, scanCtx context.Context, target *targetScan, sink Sink) {
+func (e *Engine) supervise(ctx context.Context, target *targetScan, work *pool, sink Sink) {
+	if !e.awaitStart(ctx, target, work) {
+		outcome := state.OutcomeTimeout
+		if ctx.Err() != nil {
+			outcome = state.OutcomeCancelled
+		}
+		sink.Apply(e.buildResult(target, outcome))
+		e.logSummary(target, outcome)
+		return
+	}
+	defer target.cancel()
+	scanCtx := target.ctx
+
 	stopHeartbeat := e.startHeartbeat(target)
 	defer stopHeartbeat()
 
@@ -367,6 +368,38 @@ func (e *Engine) supervise(ctx, scanCtx context.Context, target *targetScan, sin
 	stopHeartbeat()
 	sink.Apply(e.buildResult(target, outcome))
 	e.logSummary(target, outcome)
+}
+
+// awaitStart waits for a worker to pick up the target, and returns false if none will.
+//
+// Waiting is only given up on when no worker has taken any work for longer than a stuck one is
+// tolerated. A fixed limit on the wait would fail healthy targets at the back of a long queue, and
+// no limit would block the cycle forever once every worker is stuck.
+func (e *Engine) awaitStart(ctx context.Context, target *targetScan, work *pool) bool {
+	var limit time.Duration
+	if e.cfg.HardTimeout > 0 {
+		limit = e.cfg.HardTimeout + e.cfg.WorkerDrainTimeout
+	}
+	timer := newOptionalTimer(limit)
+	defer func() { timer.Stop() }()
+	for {
+		select {
+		case <-target.started:
+			return true
+		case <-ctx.Done():
+		case <-timer.C():
+			if idle := work.idle(); idle < limit {
+				timer = newOptionalTimer(limit - idle)
+				continue
+			}
+			e.logger.Error("Target was never scanned; every worker appears stuck", "target", target.path)
+		}
+		if target.claimed.CompareAndSwap(false, true) {
+			return false
+		}
+		<-target.started
+		return true
+	}
 }
 
 // abandon gives up on a target whose workers are presumed stuck, releasing its latch so the cycle
@@ -425,6 +458,10 @@ func (e *Engine) worker(ctx context.Context, work *pool) {
 			return
 		}
 		target := ref.target
+		if ref.depth == 0 && !target.begin(ctx, e.cfg.ScanTimeout) {
+			target.completeDir()
+			continue
+		}
 		if target.stopping() {
 			// Discard without touching the filesystem, so a cancelled target's queue drains
 			// immediately and its latch fires promptly instead of after thousands more syscalls.
@@ -470,10 +507,14 @@ type pool struct {
 	limit     int
 	shareOver int
 	closed    atomic.Bool
+
+	// lastPickup is when a worker last took work, as an offset from created.
+	created    time.Time
+	lastPickup atomic.Int64
 }
 
 func newPool(limit, shareOver int) *pool {
-	p := &pool{limit: limit, shareOver: shareOver}
+	p := &pool{limit: limit, shareOver: shareOver, created: time.Now()}
 	p.cond = sync.NewCond(&p.mu)
 	return p
 }
@@ -514,6 +555,13 @@ func (p *pool) push(refs []*dirRef, local *[]*dirRef) {
 	p.mu.Unlock()
 }
 
+func (p *pool) markPickup() { p.lastPickup.Store(int64(time.Since(p.created))) }
+
+// idle reports how long it has been since any worker took work.
+func (p *pool) idle() time.Duration {
+	return time.Since(p.created) - time.Duration(p.lastPickup.Load())
+}
+
 // next returns the next directory to process, blocking while other workers still hold work.
 func (p *pool) next(local *[]*dirRef) (*dirRef, bool) {
 	if p.closed.Load() {
@@ -523,6 +571,7 @@ func (p *pool) next(local *[]*dirRef) (*dirRef, bool) {
 		ref := (*local)[n-1]
 		(*local)[n-1] = nil
 		*local = (*local)[:n-1]
+		p.markPickup()
 		return ref, true
 	}
 
@@ -533,6 +582,7 @@ func (p *pool) next(local *[]*dirRef) (*dirRef, bool) {
 			ref := p.deque[n-1]
 			p.deque[n-1] = nil
 			p.deque = p.deque[:n-1]
+			p.markPickup()
 			return ref, true
 		}
 		if p.closed.Load() {
