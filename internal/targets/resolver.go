@@ -189,6 +189,12 @@ func expand(pattern string) ([]string, string, error) {
 	if !hasMeta(pattern) {
 		return []string{pattern}, "", nil
 	}
+	// Brackets are common in ordinary names, so an exact match wins over reading them as a pattern.
+	if !strings.ContainsAny(pattern, "*?") {
+		if _, err := os.Lstat(pattern); err == nil {
+			return []string{pattern}, "", nil
+		}
+	}
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid target pattern %q: %w", pattern, err)
