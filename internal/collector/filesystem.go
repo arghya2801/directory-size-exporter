@@ -48,21 +48,27 @@ func NewFilesystemCache(fs fsstat.FS, timeout time.Duration, logger *slog.Logger
 }
 
 // Refresh re-reads filesystem capacity for every target, dropping any target no longer configured.
+// Targets are queried together, so any number of hung mounts costs one timeout.
 func (c *FilesystemCache) Refresh(ctx context.Context, targets []string) {
+	entries := make([]fsEntry, len(targets))
+	var queries sync.WaitGroup
+	for i, target := range targets {
+		queries.Go(func() {
+			// Retaining the previous reading on failure would be wrong here in a way it is not for
+			// directory sizes: capacity is cheap to re-read, and a stale free-space figure feeds
+			// directly into "hours until the volume fills". Better to publish nothing.
+			if info, err := c.statfsWithTimeout(ctx, target); err == nil {
+				entries[i] = fsEntry{info: info, available: true}
+			}
+		})
+	}
+	queries.Wait()
+	if ctx.Err() != nil {
+		return
+	}
 	next := make(map[string]fsEntry, len(targets))
-	for _, target := range targets {
-		if ctx.Err() != nil {
-			return
-		}
-		info, err := c.statfsWithTimeout(ctx, target)
-		if err != nil {
-			// Retaining the previous reading would be wrong here in a way it is not for directory
-			// sizes: capacity is cheap to re-read, and a stale free-space figure feeds directly
-			// into "hours until the volume fills". Better to publish nothing.
-			next[target] = fsEntry{}
-			continue
-		}
-		next[target] = fsEntry{info: info, available: true}
+	for i, target := range targets {
+		next[target] = entries[i]
 	}
 
 	c.mu.Lock()

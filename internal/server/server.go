@@ -2,6 +2,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/exporter-toolkit/web"
 )
+
+// ErrReloadInProgress is returned by Options.Reload when another reload is already running.
+var ErrReloadInProgress = errors.New("a reload is already in progress")
 
 // Options configures the HTTP surface.
 type Options struct {
@@ -123,7 +127,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	done := make(chan error, 1)
 	go func() {
 		err := s.opts.Reload()
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrReloadInProgress) {
 			s.logger().Error("Reload failed", "err", err)
 		}
 		done <- err
@@ -133,6 +137,10 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	defer timer.Stop()
 	select {
 	case err := <-done:
+		if errors.Is(err, ErrReloadInProgress) {
+			writePlain(w, http.StatusAccepted, err.Error())
+			return
+		}
 		if err != nil {
 			http.Error(w, "reload failed: "+err.Error(), http.StatusInternalServerError)
 			return

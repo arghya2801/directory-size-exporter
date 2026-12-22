@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -783,6 +784,46 @@ func TestEngine_QueuedTargetsGiveUpWhenEveryWorkerIsStuck(t *testing.T) {
 		if got := sink.get(t, target); got.Outcome != state.OutcomeTimeout {
 			t.Errorf("%s outcome = %s, want timeout", target, got.Outcome)
 		}
+	}
+}
+
+// hungPrefixFS blocks Lstat on every path under a prefix.
+type hungPrefixFS struct {
+	*fsstat.FakeFS
+	prefix  string
+	release chan struct{}
+}
+
+func (h *hungPrefixFS) Lstat(path string, st *fsstat.FileStat) error {
+	if strings.HasPrefix(path, h.prefix) {
+		<-h.release
+	}
+	return h.FakeFS.Lstat(path, st)
+}
+
+// TestEngine_HungRootsDoNotDelayEachOther checks that hung roots share one timeout. Checked in turn,
+// each would hold up every target after it by another.
+func TestEngine_HungRootsDoNotDelayEachOther(t *testing.T) {
+	fake := fsstat.NewFake(0).AddFile("/ok/b.log", 10)
+	var targets []string
+	for i := 0; i < 6; i++ {
+		target := fmt.Sprintf("/dead%d", i)
+		fake.AddDir(target)
+		targets = append(targets, target)
+	}
+	hung := &hungPrefixFS{FakeFS: fake, prefix: "/dead", release: make(chan struct{})}
+	defer close(hung.release)
+
+	const limit = 500 * time.Millisecond
+	started := time.Now()
+	engine := NewEngine(hung, Config{WorkerDrainTimeout: limit}, nil)
+	sink := newSink()
+	engine.ScanAll(context.Background(), append(targets, "/ok"), sink)
+	if elapsed := time.Since(started); elapsed > 4*limit {
+		t.Errorf("cycle took %s with 6 hung roots, want about one %s limit", elapsed, limit)
+	}
+	if got := sink.get(t, "/ok"); got.Outcome != state.OutcomeComplete || got.DurationSeconds > limit.Seconds()/2 {
+		t.Errorf("healthy target = %s after %.3fs, want complete without waiting", got.Outcome, got.DurationSeconds)
 	}
 }
 
