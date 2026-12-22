@@ -207,14 +207,15 @@ func hasMeta(pattern string) bool {
 
 // resolveOne normalises a single path and rejects anything that is not a usable directory.
 func resolveOne(path, pattern string) (Target, string) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
+	// Only checked, not trimmed: a name can legitimately start or end with a space, and trimming it
+	// would measure a different directory.
+	if strings.TrimSpace(path) == "" {
 		return Target{}, "ignoring an empty target path"
 	}
 
-	absolute, err := filepath.Abs(trimmed)
+	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return Target{}, fmt.Sprintf("cannot resolve target %q: %v", trimmed, err)
+		return Target{}, fmt.Sprintf("cannot resolve target %q: %v", path, err)
 	}
 
 	// Symlinks are resolved here, once, rather than during the walk. A symlinked root that reaches
