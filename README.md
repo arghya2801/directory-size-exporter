@@ -35,14 +35,14 @@ directory-size-exporter \
   --scan.timeout=30m \
   --scan.rate-limit=20000 \
   --collector.file-counts=true \
-  --web.listen-address=:9115
+  --web.listen-address=:10120
 ```
 
 Glob patterns are expanded and re-expanded every `--targets.refresh-interval`, so directories
 created after startup are picked up without a restart.
 
-The default port, `9115`, is also the default for `blackbox_exporter`. If both run on one host, set
-`--web.listen-address` to another port.
+The default port is `10120`. It used to be `9115`, which clashes with `blackbox_exporter`. To keep the
+old port after upgrading, set `--web.listen-address=:9115`.
 
 Configuration can come from flags, environment variables (`DIR_EXPORTER_SCAN_INTERVAL` and so on),
 or a YAML file, with precedence **flag > environment > YAML > default**. Every setting is available
@@ -66,7 +66,7 @@ collector:
   file-counts: true
 web:
   listen-address:
-    - :9115
+    - :10120
 ```
 
 The listen address, `--web.config.file` and `--web.systemd-socket` are declared by this exporter

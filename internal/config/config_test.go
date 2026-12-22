@@ -209,8 +209,8 @@ func TestListenerSettingsAreFullyConfigurable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := registry.Config().WebListenAddresses; len(got) != 1 || got[0] != ":9115" {
-			t.Errorf("listen addresses = %v, want [:9115]", got)
+		if got := registry.Config().WebListenAddresses; len(got) != 1 || got[0] != ":10120" {
+			t.Errorf("listen addresses = %v, want [:10120]", got)
 		}
 	})
 
