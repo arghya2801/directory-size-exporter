@@ -324,6 +324,8 @@ func (e *Engine) supervise(ctx, scanCtx context.Context, target *targetScan, sin
 		outcome = state.OutcomeCancelled
 	case scanCtx.Err() != nil || target.abandoned.Load():
 		outcome = state.OutcomeTimeout
+	case target.rootVanished.Load():
+		outcome = state.OutcomeMissing
 	default:
 		if _, total := target.errorSnapshot(); total > 0 || target.inodesExhausted.Load() {
 			outcome = state.OutcomePartial
