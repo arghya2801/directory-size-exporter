@@ -390,6 +390,19 @@ func TestFilesystemCache_HungTargetIsNotQueriedAgain(t *testing.T) {
 	}
 }
 
+func TestFilesystemCache_HungTargetsShareOneTimeout(t *testing.T) {
+	blocked := &countingBlockedFS{FakeFS: fsstat.NewFake(0), release: make(chan struct{})}
+	defer close(blocked.release)
+	const limit = 300 * time.Millisecond
+	cache := NewFilesystemCache(blocked, limit, nil)
+
+	started := time.Now()
+	cache.Refresh(context.Background(), []string{"/a", "/b", "/c", "/d", "/e", "/f"})
+	if elapsed := time.Since(started); elapsed > 4*limit {
+		t.Errorf("refresh took %s with 6 hung targets, want about one %s limit", elapsed, limit)
+	}
+}
+
 func TestFilesystemCache_ForgetsTargetsThatAreGone(t *testing.T) {
 	fake := fsstat.NewFake(fsstat.CapFSBytes)
 	for _, path := range []string{"/logs/day-01", "/logs/day-02"} {

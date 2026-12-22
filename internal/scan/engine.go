@@ -197,21 +197,22 @@ func (e *Engine) ScanAll(ctx context.Context, targets []string, sink Sink) bool 
 		target := newTargetScan(path, time.Now(), e.cfg.MaxTrackedInodes)
 		sink.MarkScanStarted(path)
 
-		outcome, ready := e.checkRoot(ctx, target)
-		if !ready {
-			// The root could not be used, so there is nothing to queue. Reporting immediately
-			// keeps the failure fast rather than waiting out a timeout.
-			sink.Apply(e.buildResult(target, outcome))
-			e.logSummary(target, outcome)
-			continue
-		}
-
-		target.addPending(1)
-		work.push([]*dirRef{{path: path, target: target}}, nil)
-
 		supervisors.Add(1)
 		go func() {
 			defer supervisors.Done()
+			// Checked here rather than before the loop moves on, so a root on a hung mount does not
+			// delay the targets after it.
+			outcome, ready := e.checkRoot(ctx, target)
+			if !ready {
+				// The root could not be used, so there is nothing to queue. Reporting immediately
+				// keeps the failure fast rather than waiting out a timeout.
+				sink.Apply(e.buildResult(target, outcome))
+				e.logSummary(target, outcome)
+				return
+			}
+
+			target.addPending(1)
+			work.push([]*dirRef{{path: path, target: target}}, nil)
 			e.supervise(ctx, target, work, sink)
 		}()
 	}
@@ -250,8 +251,8 @@ func (e *Engine) drainWorkers(workers *sync.WaitGroup) {
 	e.abandonedWorkers.Store(e.liveWorkers.Load())
 }
 
-// checkRoot runs prepareRoot with a bound, because it runs in the cycle's own goroutine: a root on a
-// hung mount would otherwise block every other target before any timeout had started.
+// checkRoot runs prepareRoot with a bound, because a root on a hung mount would otherwise keep the
+// cycle from ever finishing.
 func (e *Engine) checkRoot(ctx context.Context, target *targetScan) (state.Outcome, bool) {
 	if _, stuck := e.rootChecks.LoadOrStore(target.path, struct{}{}); stuck {
 		return state.OutcomeTimeout, false

@@ -277,10 +277,14 @@ func (a *application) runCycle(ctx context.Context) {
 	if len(paths) == 0 {
 		return
 	}
+	// Alongside the scan rather than before it, so a hung mount does not delay healthy targets.
+	var refresh sync.WaitGroup
 	if a.cfg.Filesystem {
-		a.fsCache.Refresh(ctx, paths)
+		refresh.Go(func() { a.fsCache.Refresh(ctx, paths) })
 	}
-	if !a.engine.ScanAll(ctx, paths, a.metrics.Recorder()) {
+	scanned := a.engine.ScanAll(ctx, paths, a.metrics.Recorder())
+	refresh.Wait()
+	if !scanned {
 		return
 	}
 	if ctx.Err() == nil {
