@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Options configures resolution.
@@ -225,6 +226,11 @@ func resolveOne(path, pattern string) (Target, string) {
 		return Target{}, fmt.Sprintf("cannot resolve target %q: %v", absolute, err)
 	}
 	resolved = filepath.Clean(resolved)
+	// Prometheus rejects a label value that is not UTF-8, which would fail every scrape for every
+	// target rather than just this one.
+	if !utf8.ValidString(resolved) {
+		return Target{}, fmt.Sprintf("ignoring target %q: path is not valid UTF-8", resolved)
+	}
 
 	info, err := os.Stat(resolved)
 	if err != nil {
